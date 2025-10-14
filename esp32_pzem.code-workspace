@@ -1,0 +1,11 @@
+{
+	"folders": [
+		{
+			"path": "."
+		},
+		{
+			"path": "../esp32_power_metter_v2"
+		}
+	],
+	"settings": {}
+}
