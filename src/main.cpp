@@ -12,9 +12,9 @@
 #include <Preferences.h>
 
 // PZEM related definitions
-#define MAX_DEVS_ADDR 0xf8 // in decimal 248
+#define MAX_DEVS_ADDR 0xF8 // 248
 #define MAX_DEVS 3
-#define CMD_RIR 0X04
+#define CMD_RIR 0x04
 uint8_t sensors[MAX_DEVS];
 
 Preferences prefs;
@@ -36,18 +36,14 @@ float pf[MAX_DEVS] = {0.0};
 
 uint8_t search_for_device(uint8_t offset = 0, bool stop_on_first = false)
 {
-    // Uncomment to reset the energy counter
-    // pzem.resetEnergy();
-
     PZEM004Tv30 pzem(&Serial2);
     uint8_t response[7];
     for (uint8_t addr = (offset + 1); addr <= MAX_DEVS_ADDR; addr++)
     {
         Log.notice("Trying address: %d" CR, addr);
-        //  Init pzem
         pzem.sendCmd8(CMD_RIR, 0x00, 0x01, false, addr);
         if (pzem.recieve(response, 7) != 7)
-        { // Something went wrong
+        {
             if (stop_on_first == true)
                 return 0;
             delay(100);
@@ -65,11 +61,10 @@ uint8_t search_for_device(uint8_t offset = 0, bool stop_on_first = false)
 
 void search_all_devices()
 {
-
     uint8_t dev_index = 0;
     for (uint8_t addr = 1; addr <= MAX_DEVS_ADDR; addr++)
     {
-        addr = search_for_device(addr - 1, true); // need -1 because function adds +1
+        addr = search_for_device(addr - 1, true);
         if (addr == 0)
             break;
         sensors[dev_index] = addr;
@@ -83,13 +78,12 @@ void search_all_devices()
 bool addPzemDevice(uint8_t addr)
 {
     PZEM004Tv30 pzem(&Serial2);
-    bool res;
     if (addr == 0 || addr > MAX_DEVS_ADDR)
     {
         Log.warning("addPzemDevice: invalid addr=%d" CR, addr);
         return false;
     }
-    res = pzem.setAddress(addr);
+    bool res = pzem.setAddress(addr);
     if (res)
     {
         Log.notice("Set new address %d" CR, addr);
@@ -100,13 +94,11 @@ bool addPzemDevice(uint8_t addr)
         Log.error("Failed to set new address %d" CR, addr);
         return false;
     }
-    return true;
 }
 
 // Reset PZEM energy for specific device address
 bool resetPzemEnergy(uint8_t addr)
 {
-    // Optional: verify this addr is in sensors[] (so we only reset known devices)
     bool known = false;
     for (uint8_t i = 0; i < MAX_DEVS; ++i)
     {
@@ -119,18 +111,14 @@ bool resetPzemEnergy(uint8_t addr)
     if (!known)
     {
         Log.warning("resetPzemEnergy: addr %d is not in sensors[]", addr);
-        // You may still proceed if the bus is shared and you trust the addr:
-        // return false to require known devices
         return false;
     }
-
     PZEM004Tv30 pzem(&Serial2, 0);
     pzem.init(addr);
     bool ok = pzem.resetEnergy();
     if (ok)
     {
         Log.notice("resetPzemEnergy: reset done for addr=%d" CR, addr);
-        // Optionally zero our cached value immediately so UI updates right away
         for (uint8_t i = 0; i < MAX_DEVS; ++i)
         {
             if (sensors[i] == addr)
@@ -146,6 +134,8 @@ bool resetPzemEnergy(uint8_t addr)
     }
     return ok;
 }
+
+// ---------------- WiFi helpers ----------------
 
 // NVS helpers
 static bool loadWifiCreds(String &outSsid, String &outPsk)
@@ -171,20 +161,27 @@ static bool saveWifiCreds(const String &ssid, const String &psk)
     return true;
 }
 
-static void startSoftAP()
+// AP-only mode
+static void startAPOnly()
 {
-    WiFi.mode(WIFI_AP_STA); // keep AP available even if STA connects later
+    WiFi.softAPdisconnect(true);
+    WiFi.disconnect(true, true);
+    WiFi.mode(WIFI_AP);
     bool apok = WiFi.softAP(AP_SSID, AP_PSK);
     Log.notice("SoftAP %s (%s)" CR, apok ? "started" : "failed", AP_SSID);
     Log.notice("AP IP: " CR);
     Log.notice(WiFi.softAPIP());
 }
 
-static bool connectSTA(const char *ssid, const char *psk, uint32_t timeoutMs = 15000)
+// STA-only connect with timeout (does NOT enable AP)
+static bool connectSTAOnly(const char *ssid, const char *psk, uint32_t timeoutMs)
 {
-    WiFi.mode(WIFI_AP_STA); // AP+STA to keep portal accessible
+    WiFi.softAPdisconnect(true);
+    WiFi.disconnect(true, true);
+    WiFi.mode(WIFI_STA);
     WiFi.begin(ssid, psk);
     Log.notice("Connecting to SSID: %s" CR, ssid);
+
     uint32_t start = millis();
     while (WiFi.status() != WL_CONNECTED && (millis() - start) < timeoutMs)
     {
@@ -196,6 +193,9 @@ static bool connectSTA(const char *ssid, const char *psk, uint32_t timeoutMs = 1
     {
         Log.notice("\nSTA connected. IP: " CR);
         Log.notice(WiFi.localIP());
+        // ensure AP is off
+        WiFi.softAPdisconnect(true);
+        WiFi.mode(WIFI_STA);
     }
     else
     {
@@ -208,9 +208,6 @@ static bool connectSTA(const char *ssid, const char *psk, uint32_t timeoutMs = 1
 
 void setup()
 {
-    /*
-        Setup logger
-    */
     Serial.begin(9600);
     while (!Serial && !Serial.available())
     {
@@ -219,106 +216,77 @@ void setup()
     Log.begin(LOG_LEVEL_VERBOSE, &Serial);
     Log.notice("###### Start logger ######" CR);
 
-    // Connect to WiFi
-    String ss, ps;
-    bool have = loadWifiCreds(ss, ps);
-    if (!have)
+    // ---- Wi-Fi boot logic per new requirements ----
     {
-        Log.warning("No saved WiFi creds. Starting AP only." CR);
-        startSoftAP();
-    }
-    else
-    {
-        // Try STA, but keep AP active as management portal
-        startSoftAP();
-        bool ok = connectSTA(ss.c_str(), ps.c_str(), 15000);
-        if (!ok)
+        String ss, ps;
+        bool have = loadWifiCreds(ss, ps);
+        if (!have)
         {
-            Log.warning("STA connection failed; AP remains available." CR);
+            Log.warning("No saved WiFi creds. Starting AP-only." CR);
+            startAPOnly();
+        }
+        else
+        {
+            bool ok = connectSTAOnly(ss.c_str(), ps.c_str(), 30000); // 30s
+            if (!ok)
+            {
+                Log.warning("STA connection failed; switching to AP-only." CR);
+                startAPOnly();
+            } // else: AP is disabled already in connectSTAOnly()
         }
     }
 
+    // HTTP routes
     server.on("/", HTTP_GET, [](AsyncWebServerRequest *request)
-              {
-                  request->send_P(200, "text/html", index_html); // no processor
-              });
+              { request->send_P(200, "text/html", index_html); });
 
-    // Route for JSON data (streamed; no huge String allocations)
     server.on("/data", HTTP_GET, [](AsyncWebServerRequest *request)
               {
         AsyncResponseStream* res = request->beginResponseStream("application/json");
-        PowerJson::writeDevicesJson(
-        *res,
-        sensors, MAX_DEVS,
-        voltage, current, power, energy, frequency, pf
-        );
+        PowerJson::writeDevicesJson(*res, sensors, MAX_DEVS, voltage, current, power, energy, frequency, pf);
         request->send(res); });
 
-    // New: Add device endpoint (POST x-www-form-urlencoded: id=<int>)
     server.on("/add_device", HTTP_POST, [](AsyncWebServerRequest *request)
               {
-        if (!request->hasParam("id", true)) {
-            request->send(400, "text/plain", "Missing id");
-            return;
-        }
+        if (!request->hasParam("id", true)) { request->send(400, "text/plain", "Missing id"); return; }
         String sid = request->getParam("id", true)->value();
         long v = sid.toInt();
-        if (v < 1 || v > MAX_DEVS_ADDR) {
-            request->send(400, "text/plain", "Invalid id (1-248)");
-            return;
-        }
+        if (v < 1 || v > MAX_DEVS_ADDR) { request->send(400, "text/plain", "Invalid id (1-248)"); return; }
         bool ok = addPzemDevice((uint8_t)v);
-        if (!ok) {
-            request->send(400, "text/plain", "Cannot add device");
-            return;
-        }
+        if (!ok) { request->send(400, "text/plain", "Cannot add device"); return; }
         request->send(200, "application/json", "{\"status\":\"ok\"}"); });
 
-    // Reset energy endpoint: POST /reset_energy with form: addr=<1..248>
     server.on("/reset_energy", HTTP_POST, [](AsyncWebServerRequest *request)
               {
-        if (!request->hasParam("addr", true)) {
-            request->send(400, "text/plain", "Missing addr");
-            return;
-        }
+        if (!request->hasParam("addr", true)) { request->send(400, "text/plain", "Missing addr"); return; }
         String saddr = request->getParam("addr", true)->value();
         long v = saddr.toInt();
-        if (v < 1 || v > MAX_DEVS_ADDR) {
-            request->send(400, "text/plain", "Invalid addr (1-248)");
-            return;
-        }
+        if (v < 1 || v > MAX_DEVS_ADDR) { request->send(400, "text/plain", "Invalid addr (1-248)"); return; }
         bool ok = resetPzemEnergy((uint8_t)v);
-        if (!ok) {
-            request->send(400, "text/plain", "Reset failed or unknown device");
-            return;
-        }
+        if (!ok) { request->send(400, "text/plain", "Reset failed or unknown device"); return; }
         request->send(200, "application/json", "{\"status\":\"ok\"}"); });
 
     // Save WiFi creds: POST /save_wifi  form: ssid=<str>&psk=<str>
     server.on("/save_wifi", HTTP_POST, [](AsyncWebServerRequest *request)
               {
         if (!request->hasParam("ssid", true) || !request->hasParam("psk", true)) {
-            request->send(400, "text/plain", "Missing ssid or psk");
-            return;
+            request->send(400, "text/plain", "Missing ssid or psk"); return;
         }
         String ss = request->getParam("ssid", true)->value();
         String ps = request->getParam("psk",  true)->value();
-        if (ss.isEmpty() || ps.isEmpty()) {
-            request->send(400, "text/plain", "Empty ssid/psk not allowed");
-            return;
-        }
-        if (!saveWifiCreds(ss, ps)) {
-            request->send(500, "text/plain", "Failed to save");
-            return;
-        }
+        if (ss.isEmpty() || ps.isEmpty()) { request->send(400, "text/plain", "Empty ssid/psk not allowed"); return; }
 
-        // Try reconnecting right away (non-blocking for long)
-        WiFi.disconnect(true, false);
-        delay(100);
-        bool ok = connectSTA(ss.c_str(), ps.c_str(), 8000);
-        // AP stays active either way
+        if (!saveWifiCreds(ss, ps)) { request->send(500, "text/plain", "Failed to save"); return; }
 
-        request->send(200, "application/json", ok ? "{\"status\":\"ok\"}" : "{\"status\":\"saved\",\"sta\":\"failed\"}"); });
+        // Try reconnecting STA (8s). If success -> disable AP; else -> AP-only.
+        bool ok = connectSTAOnly(ss.c_str(), ps.c_str(), 8000);
+        if (!ok) {
+            startAPOnly();
+            request->send(200, "application/json", "{\"status\":\"saved\",\"sta\":\"failed\"}");
+        } else {
+            // STA-only now
+            request->send(200, "application/json", "{\"status\":\"ok\"}");
+        } });
 
     // Start server
     server.begin();
@@ -335,7 +303,6 @@ void loop()
             PZEM004Tv30 pzem(&Serial2, 0);
             pzem.init(sensors[i]);
             Log.notice("---- Reading device at address: %d ----" CR, sensors[i]);
-            // Read data from the PZEM sensor
             voltage[i] = pzem.voltage();
             current[i] = pzem.current();
             power[i] = pzem.power();
