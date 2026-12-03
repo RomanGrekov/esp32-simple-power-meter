@@ -84,7 +84,7 @@ public:
 
     bool search(uint8_t *device);
     bool sendCmd8(uint8_t cmd, uint16_t rAddr, uint16_t val, bool check=false, uint16_t slave_addr=0xFFFF); // Send 8 byte command
-    uint16_t recieve(uint8_t *resp, uint16_t len); // Receive len bytes into a buffer
+    uint16_t recieve(uint8_t *resp, uint16_t len, uint16_t timeout = 100); // Receive len bytes into a buffer
     void init(uint8_t addr); // Init common to all constructors
 
 private:

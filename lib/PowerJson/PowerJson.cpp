@@ -29,6 +29,7 @@ namespace PowerJson
     void writeDevicesJson(
         Print &out,
         const uint8_t *sensors, size_t maxDevs,
+        const uint8_t *phases,
         const float *voltage,
         const float *current,
         const float *power,
@@ -42,8 +43,8 @@ namespace PowerJson
         bool first = true;
         for (size_t i = 0; i < maxDevs; ++i)
         {
-            if (!sensors[i])
-                continue; // skip empty slots
+            if (!sensors[i] || sensors[i] == 0xF8)
+                continue; // skip empty slots and the factory address
 
             if (!first)
                 out.print(',');
@@ -56,6 +57,9 @@ namespace PowerJson
             out.print(',');
             out.print(F("\"addr\":"));
             out.print(sensors[i]);
+            out.print(',');
+            out.print(F("\"phase\":"));
+            out.print((phases && phases[i]) ? phases[i] : (uint8_t)(i + 1));
             out.print(',');
 
             // metrics (quoted strings to keep "Error" consistent with your UI)

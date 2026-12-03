@@ -10,6 +10,7 @@ namespace PowerJson
     void writeDevicesJson(
         Print &out,
         const uint8_t *sensors, size_t maxDevs,
+        const uint8_t *phases,
         const float *voltage,
         const float *current,
         const float *power,
