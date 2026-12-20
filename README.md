@@ -13,6 +13,7 @@ Supports multi-device dashboards, adding devices, resetting kWh, and Wi-Fi setup
 - 📶 Wi-Fi configuration stored in ESP32 flash (NVS)
 - 🔌 Own AP only when the router can't be reached at startup
 - 🔁 Automatic reconnect if the router connection is lost
+- ⬆️ Firmware update from the web UI, or with one `curl` command to `/update`
 
 ---
 
@@ -93,3 +94,31 @@ You can change Wi-Fi creds in the web UI:
       }
     ]
   }
+  ```
+- `POST /update` – multipart firmware upload (field name `firmware`). Replies `OK` and reboots on success. Does not change `GET /data`.
+
+---
+
+## Firmware update (OTA)
+
+The device is already on a partition table with two app slots. Later images go over the network to `POST /update`. Use the USB port only for the first image, or if the meter is no longer on Wi-Fi.
+
+The meter answers as `http://esp32-meter.local` when it is joined to your router. If that name does not resolve, use the station IP from your router or the serial log (`http://192.168.x.x`). On the setup access point, use `http://192.168.4.1`.
+
+**From the browser**
+
+1. Build the image: `pio run`
+2. Open the meter page and click **Update**
+3. Choose `.pio/build/esp32doit-devkit-v1/firmware.bin`
+4. Wait until the page reports the upload finished. The meter reboots into the new image.
+
+**From the terminal**
+
+```bash
+pio run
+curl --http1.0 -H "Expect:" \
+  -F "firmware=@.pio/build/esp32doit-devkit-v1/firmware.bin" \
+  http://esp32-meter.local/update
+```
+
+A good upload prints `OK`. The connection then closes because the meter reboots. Give it a few seconds and reload the page. Leave `upload_port` in `platformio.ini` pointed at the USB serial port; `pio run -t upload` is the cable flash, not this network update.

@@ -139,10 +139,24 @@
             padding: 20px;
         }
 
+        .device-header {
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            gap: 8px;
+            flex-wrap: wrap;
+        }
+
         .device-header h2 {
-            margin: 0 0 10px 0;
+            margin: 0;
             color: #2c3e50;
             font-size: 18px;
+        }
+
+        .device-actions {
+            display: flex;
+            gap: 8px;
+            flex-wrap: wrap;
         }
 
         .metrics {
@@ -257,6 +271,20 @@
         .toast.error {
             background: #e74c3c;
         }
+
+        .progress {
+            height: 10px;
+            background: #ecf0f1;
+            border-radius: 6px;
+            overflow: hidden;
+            margin-top: 12px;
+        }
+
+        .progress>div {
+            height: 100%;
+            width: 0;
+            background: #2c3e50;
+        }
     </style>
 
     <script>
@@ -273,6 +301,7 @@
                 const res = await fetch('/add_device', { method: 'POST', headers: { 'Content-Type': 'application/x-www-form-urlencoded' }, body });
                 if (!res.ok) { showToast('Failed: ' + await res.text(), true); return; }
                 showToast('Device ' + idNum + ' added'); closeAddDevice();
+                updateData();
             } catch (e) { showToast('Network error', true); }
         }
 
@@ -289,15 +318,41 @@
             finally { if (btn) { btn.disabled = false; btn.innerHTML = '<i class="fa fa-rotate"></i> Reset kWh'; } setTimeout(updateData, 300); }
         }
 
+        let phaseTargetAddr = 0;
+        function openPhaseModal(addr, phase) {
+            phaseTargetAddr = addr;
+            qs('phase-number').value = phase || '';
+            qs('phase-modal-backdrop').style.display = 'flex';
+            setTimeout(() => qs('phase-number').focus(), 50);
+        }
+        function closePhaseModal() { qs('phase-modal-backdrop').style.display = 'none'; }
+        async function savePhase() {
+            const phase = Number(qs('phase-number').value);
+            if (!Number.isInteger(phase) || phase < 1 || phase > 3) { showToast('Enter a phase from 1 to 3', true); return; }
+            try {
+                const body = new URLSearchParams({ addr: String(phaseTargetAddr), phase: String(phase) }).toString();
+                const res = await fetch('/set_phase', { method: 'POST', headers: { 'Content-Type': 'application/x-www-form-urlencoded' }, body });
+                if (!res.ok) { showToast('Failed: ' + await res.text(), true); return; }
+                showToast('Address ' + phaseTargetAddr + ' set to phase ' + phase);
+                closePhaseModal();
+                updateData();
+            } catch (e) { showToast('Network error', true); }
+        }
+
         function deviceCardTpl(d) {
-            const i = d.index; const addr = d.addr ?? i;
+            const i = d.index; const addr = d.addr ?? i; const phase = d.phase || i;
             return `
         <div class="device-block" id="dev-${i}">
-          <div class="device-header" style="display:flex;align-items:center;justify-content:space-between;gap:8px;">
-            <h2 style="margin:0">Phase #${i}${addr !== undefined ? ` (addr ${addr})` : ''}</h2>
-            <button class="btn" onclick="resetKwh(${addr})" id="reset-btn-${addr}">
-              <i class="fa fa-rotate"></i> Reset kWh
-            </button>
+          <div class="device-header">
+            <h2>Phase #${phase}${addr !== undefined ? ` (addr ${addr})` : ''}</h2>
+            <div class="device-actions">
+              <button class="btn secondary" onclick="openPhaseModal(${addr}, ${phase})">
+                <i class="fa fa-list-ol"></i> Set phase
+              </button>
+              <button class="btn" onclick="resetKwh(${addr})" id="reset-btn-${addr}">
+                <i class="fa fa-rotate"></i> Reset kWh
+              </button>
+            </div>
           </div>
           <div class="metrics">
             <div class="metric"><i class="fas fa-bolt icon"></i><span class="label">Voltage:</span> <span id="voltage-${i}">--</span></div>
@@ -310,9 +365,16 @@
         </div>`;
         }
 
+        let deviceKey = '';
         function renderAndUpdate(devices) {
             const grid = document.getElementById('devices-grid');
-            devices.forEach(d => { const i = d.index; if (!document.getElementById(`dev-${i}`)) grid.insertAdjacentHTML('beforeend', deviceCardTpl(d)); });
+            const ordered = devices.slice().sort((a, b) => (a.phase || a.index) - (b.phase || b.index) || a.index - b.index);
+            const key = ordered.map(d => d.index + ':' + d.addr + ':' + (d.phase || '')).join(',');
+            if (key !== deviceKey) {
+                deviceKey = key;
+                grid.innerHTML = '';
+                ordered.forEach(d => grid.insertAdjacentHTML('beforeend', deviceCardTpl(d)));
+            }
             devices.forEach(d => {
                 const i = d.index;
                 const set = (id, val, unit) => { const el = document.getElementById(`${id}-${i}`); if (!el) return; const v = (val === undefined || val === null) ? '--' : String(val); el.innerHTML = unit ? `${v}<span class="unit">${unit}</span>` : v; };
@@ -349,6 +411,44 @@
             } catch (e) { showToast('Network error', true); }
         }
 
+        function openUpdateModal() {
+            qs('fw-file').value = '';
+            qs('fw-progress').style.width = '0';
+            qs('fw-progress-label').textContent = '';
+            qs('fw-upload-btn').disabled = false;
+            qs('update-modal-backdrop').style.display = 'flex';
+        }
+        function closeUpdateModal() { qs('update-modal-backdrop').style.display = 'none'; }
+        function uploadFirmware() {
+            const file = qs('fw-file').files[0];
+            if (!file) { showToast('Choose a .bin file', true); return; }
+            const btn = qs('fw-upload-btn');
+            btn.disabled = true;
+            qs('fw-progress').style.width = '0';
+            qs('fw-progress-label').textContent = '0%';
+            const xhr = new XMLHttpRequest();
+            xhr.open('POST', '/update');
+            xhr.upload.onprogress = (e) => {
+                if (!e.lengthComputable) return;
+                const pct = Math.round((e.loaded / e.total) * 100);
+                qs('fw-progress').style.width = pct + '%';
+                qs('fw-progress-label').textContent = pct + '%';
+            };
+            xhr.onload = () => {
+                btn.disabled = false;
+                if (xhr.status === 200) {
+                    qs('fw-progress-label').textContent = 'Rebooting…';
+                    showToast('Update OK. Rebooting…');
+                } else {
+                    showToast('Update failed: ' + (xhr.responseText || xhr.status), true);
+                }
+            };
+            xhr.onerror = () => { btn.disabled = false; showToast('Network error', true); };
+            const body = new FormData();
+            body.append('firmware', file, file.name);
+            xhr.send(body);
+        }
+
         setInterval(updateData, 2000);
         window.onload = updateData;
     </script>
@@ -359,6 +459,7 @@
         <h1><i class="fas fa-plug"></i> ESP32 Power Monitor</h1>
         <div style="display:flex; gap:10px">
             <button class="btn" onclick="openWifiModal()"><i class="fa fa-wifi"></i> Configure WiFi</button>
+            <button class="btn" onclick="openUpdateModal()"><i class="fa fa-upload"></i> Update</button>
             <button class="btn" onclick="openAddDevice()"><i class="fa fa-plus"></i> Add device</button>
         </div>
     </div>
@@ -383,6 +484,23 @@
         </div>
     </div>
 
+    <div class="modal-backdrop" id="phase-modal-backdrop">
+        <div class="modal" role="dialog" aria-modal="true" aria-labelledby="phase-title">
+            <div class="modal-header" id="phase-title">Set phase</div>
+            <div class="modal-body">
+                <div class="input-row">
+                    <label for="phase-number">Phase number (1-3)</label>
+                    <input id="phase-number" type="number" min="1" max="3" inputmode="numeric" placeholder="1">
+                    <div class="hint">If another meter already uses this phase, the two phases are swapped.</div>
+                </div>
+            </div>
+            <div class="modal-actions">
+                <button class="btn secondary" onclick="closePhaseModal()">Cancel</button>
+                <button class="btn" onclick="savePhase()"><i class="fa fa-save"></i> Save</button>
+            </div>
+        </div>
+    </div>
+
     <!-- Configure WiFi Modal (TOP-LEVEL, not nested) -->
     <div class="modal-backdrop" id="wifi-modal-backdrop">
         <div class="modal" role="dialog" aria-modal="true" aria-labelledby="wifi-title">
@@ -401,6 +519,25 @@
             <div class="modal-actions">
                 <button class="btn secondary" onclick="closeWifiModal()">Cancel</button>
                 <button class="btn" onclick="saveWifi()"><i class="fa fa-save"></i> Save</button>
+            </div>
+        </div>
+    </div>
+
+    <div class="modal-backdrop" id="update-modal-backdrop">
+        <div class="modal" role="dialog" aria-modal="true" aria-labelledby="update-title">
+            <div class="modal-header" id="update-title">Update firmware</div>
+            <div class="modal-body">
+                <div class="input-row">
+                    <label for="fw-file">Firmware image (.bin)</label>
+                    <input id="fw-file" type="file" accept=".bin,application/octet-stream">
+                    <div class="hint">Use the PlatformIO <b>firmware.bin</b>. The meter reboots when the upload finishes. Meter readings pause during the upload.</div>
+                    <div class="progress" aria-hidden="true"><div id="fw-progress"></div></div>
+                    <div class="hint" id="fw-progress-label"></div>
+                </div>
+            </div>
+            <div class="modal-actions">
+                <button class="btn secondary" onclick="closeUpdateModal()">Cancel</button>
+                <button class="btn" id="fw-upload-btn" onclick="uploadFirmware()"><i class="fa fa-upload"></i> Upload</button>
             </div>
         </div>
     </div>

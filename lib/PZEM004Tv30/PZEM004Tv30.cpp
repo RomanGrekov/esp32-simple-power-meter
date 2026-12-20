@@ -449,7 +449,7 @@ bool PZEM004Tv30::resetEnergy(){
  *
  * @return number of bytes read
 */
-uint16_t PZEM004Tv30::recieve(uint8_t *resp, uint16_t len)
+uint16_t PZEM004Tv30::recieve(uint8_t *resp, uint16_t len, uint16_t timeout)
 {
     #ifdef PZEM004_SOFTSERIAL
         if(_isSoft)
@@ -458,7 +458,8 @@ uint16_t PZEM004Tv30::recieve(uint8_t *resp, uint16_t len)
 
     unsigned long startTime = millis(); // Start time for Timeout
     uint8_t index = 0; // Bytes we have read
-    while((index < len) && (millis() - startTime < READ_TIMEOUT))
+    uint16_t waitMs = timeout ? timeout : READ_TIMEOUT;
+    while((index < len) && (millis() - startTime < waitMs))
     {
         if(_serial->available() > 0)
         {
