@@ -11,20 +11,21 @@ Supports multi-device dashboards, adding devices, resetting kWh, and Wi-Fi setup
 - ➕ Add device addresses from the web UI
 - ♻️ Per-device **Reset kWh** button
 - 📶 Wi-Fi configuration stored in ESP32 flash (NVS)
-- 🔌 AP + STA mode by default (config page is always reachable)
+- 🔌 Own AP only when the router can't be reached at startup
+- 🔁 Automatic reconnect if the router connection is lost
 
 ---
 
 ## 🚀 Quick Start
 
 1. **Power on** the ESP32.
-2. It starts an **Access Point**:
+2. With no saved Wi-Fi, or if the router can't be reached, it starts an **Access Point**:
    - **SSID:** `esp32-meter`  
    - **Password:** `meter12345678`  
    - **AP IP:** `http://192.168.4.1`  ← *default SoftAP gateway on ESP32*
 3. **Connect** to the AP and open the web UI in a browser.
 4. (Optional) Click **Configure WiFi** to save your router’s SSID/Password.  
-   The device will attempt to connect as a station and keep the AP running for management.
+   The device then connects to the router and turns its AP off.
 
 > If your AP IP is different (e.g., you changed defaults), check the serial logs.
 
@@ -35,13 +36,15 @@ Supports multi-device dashboards, adding devices, resetting kWh, and Wi-Fi setup
 When the device boots:
 
 - It **reads** Wi-Fi credentials (SSID, PSK) from NVS (flash).
-- If **missing or invalid**, it starts the AP:
+- If **missing**, or the router can't be reached within 60 seconds, it starts the AP:
   - SSID: `esp32-meter`  
   - PSK: `meter12345678`  
   - AP IP: `192.168.4.1`
 - If credentials are **present**, it:
-  - Keeps the AP active (management),
-  - Tries to connect to your router (STA mode).
+  - Connects to your router (STA mode) with the AP turned off,
+  - Keeps retrying if the connection is lost later, without starting the AP.
+
+Once in AP mode, the device stays there until you save Wi-Fi settings or restart it.
 
 You can change Wi-Fi creds in the web UI:
 - Click **Configure WiFi** → enter **SSID** and **Password** → **Save**.  

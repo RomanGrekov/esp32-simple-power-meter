@@ -23,6 +23,17 @@ Preferences prefs;
 static const char *AP_SSID = "esp32-meter";
 static const char *AP_PSK = "meter12345678";
 
+// If the router link stays down this long, force a fresh connection attempt
+static const uint32_t WIFI_RETRY_INTERVAL_MS = 15000;
+
+// Wi-Fi state, shared by loop() and the web server task; guarded by wifiMutex
+static SemaphoreHandle_t wifiMutex = nullptr;
+static bool wifiStaMode = false; // true: router mode (keep retrying), false: own AP
+static bool wifiWasConnected = false;
+static uint32_t wifiLastAttemptMs = 0;
+static String wifiSsid;
+static String wifiPsk;
+
 // Create AsyncWebServer object on port 80
 AsyncWebServer server(80);
 
@@ -164,6 +175,7 @@ static bool saveWifiCreds(const String &ssid, const String &psk)
 // AP-only mode
 static void startAPOnly()
 {
+    wifiStaMode = false;
     WiFi.softAPdisconnect(true);
     WiFi.disconnect(true, true);
     WiFi.mode(WIFI_AP);
@@ -176,6 +188,9 @@ static void startAPOnly()
 // STA-only connect with timeout (does NOT enable AP)
 static bool connectSTAOnly(const char *ssid, const char *psk, uint32_t timeoutMs)
 {
+    wifiStaMode = true;
+    wifiSsid = ssid;
+    wifiPsk = psk;
     WiFi.softAPdisconnect(true);
     WiFi.disconnect(true, true);
     WiFi.mode(WIFI_STA);
@@ -201,7 +216,40 @@ static bool connectSTAOnly(const char *ssid, const char *psk, uint32_t timeoutMs
     {
         Log.warning("\nSTA connect timeout/fail" CR);
     }
+    wifiWasConnected = ok;
+    wifiLastAttemptMs = millis();
     return ok;
+}
+
+// Called from loop(): in router mode, retry forever while the link is down.
+// Never starts the AP; that is only decided at boot / during initial setup.
+static void maintainWifi()
+{
+    // Skip this round if /save_wifi is reconfiguring Wi-Fi right now
+    if (xSemaphoreTake(wifiMutex, 0) != pdTRUE)
+        return;
+
+    if (wifiStaMode)
+    {
+        bool connected = (WiFi.status() == WL_CONNECTED);
+        if (connected != wifiWasConnected)
+        {
+            wifiWasConnected = connected;
+            wifiLastAttemptMs = millis(); // let the core's own auto-reconnect try first
+            if (connected)
+                Log.notice("WiFi reconnected. IP: %s" CR, WiFi.localIP().toString().c_str());
+            else
+                Log.warning("WiFi connection lost, reconnecting..." CR);
+        }
+        else if (!connected && millis() - wifiLastAttemptMs >= WIFI_RETRY_INTERVAL_MS)
+        {
+            wifiLastAttemptMs = millis();
+            Log.notice("Retrying WiFi connection to SSID: %s" CR, wifiSsid.c_str());
+            WiFi.disconnect();
+            WiFi.begin(wifiSsid.c_str(), wifiPsk.c_str());
+        }
+    }
+    xSemaphoreGive(wifiMutex);
 }
 
 #include "index_html.h"
@@ -216,6 +264,8 @@ void setup()
     Log.begin(LOG_LEVEL_VERBOSE, &Serial);
     Log.notice("###### Start logger ######" CR);
 
+    wifiMutex = xSemaphoreCreateMutex();
+
     // ---- Wi-Fi boot logic per new requirements ----
     {
         String ss, ps;
@@ -227,7 +277,7 @@ void setup()
         }
         else
         {
-            bool ok = connectSTAOnly(ss.c_str(), ps.c_str(), 30000); // 30s
+            bool ok = connectSTAOnly(ss.c_str(), ps.c_str(), 60000); // 60s
             if (!ok)
             {
                 Log.warning("STA connection failed; switching to AP-only." CR);
@@ -278,10 +328,14 @@ void setup()
 
         if (!saveWifiCreds(ss, ps)) { request->send(500, "text/plain", "Failed to save"); return; }
 
-        // Try reconnecting STA (8s). If success -> disable AP; else -> AP-only.
+        // Try connecting to the new network (8s). On failure, return to the AP only if
+        // we were being set up through it; otherwise loop() keeps retrying the router.
+        xSemaphoreTake(wifiMutex, portMAX_DELAY);
+        bool wasStaMode = wifiStaMode;
         bool ok = connectSTAOnly(ss.c_str(), ps.c_str(), 8000);
+        if (!ok && !wasStaMode) startAPOnly();
+        xSemaphoreGive(wifiMutex);
         if (!ok) {
-            startAPOnly();
             request->send(200, "application/json", "{\"status\":\"saved\",\"sta\":\"failed\"}");
         } else {
             // STA-only now
@@ -296,6 +350,8 @@ void setup()
 
 void loop()
 {
+    maintainWifi();
+
     for (uint8_t i = 0; i < MAX_DEVS; i++)
     {
         if (sensors[i] != 0)
